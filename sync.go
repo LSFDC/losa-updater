@@ -367,7 +367,7 @@ collect:
 				lastSaved = time.Now()
 			}
 			if !quietProgress {
-				progress.log(logger, "sync progress")
+				progress.log(ctx, logger, slog.LevelInfo, "sync progress")
 			}
 			continue
 		case next, ok := <-results:
@@ -394,7 +394,14 @@ collect:
 	if dirty {
 		stateErr = saveState(statePath, state)
 	}
-	progress.log(logger, "sync finished")
+	switch {
+	case ctx.Err() != nil && progress.updated < progress.total:
+		progress.log(ctx, logger, slog.LevelInfo, "sync interrupted")
+	case progress.failed > 0:
+		progress.log(ctx, logger, slog.LevelWarn, "sync finished with failed files")
+	default:
+		progress.log(ctx, logger, slog.LevelInfo, "sync finished")
+	}
 	if progress.failed > 0 {
 		firstErr = fmt.Errorf("%d file(s) failed, first failure: %w", progress.failed, firstErr)
 	}

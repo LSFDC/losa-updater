@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -24,16 +25,15 @@ func newSyncProgress(jobs []syncJob) syncProgress {
 	return progress
 }
 
-func (p syncProgress) log(logger *slog.Logger, message string) {
+func (p syncProgress) log(ctx context.Context, logger *slog.Logger, level slog.Level, message string) {
 	const width = 16
-	attempted := p.updated + p.failed
-	tenths := 1000 * int64(attempted) / int64(p.total)
-	filled := width * attempted / p.total
+	tenths := 1000 * int64(p.updated) / int64(p.total)
+	filled := width * p.updated / p.total
 	bar := strings.Repeat("#", filled) + strings.Repeat("-", width-filled)
-	logger.Info(message,
+	logger.Log(ctx, level, message,
 		"progress", fmt.Sprintf("[%s] %.1f%%", bar, float64(tenths)/10),
-		"attempted", attempted, "total", p.total, "updated", p.updated, "failed", p.failed,
-		"remaining", p.total-attempted, "synced_source_size", formatByteSize(p.syncedBytes),
+		"attempted", p.updated+p.failed, "total", p.total, "updated", p.updated, "failed", p.failed,
+		"pending", p.total-p.updated, "synced_source_size", formatByteSize(p.syncedBytes),
 		"elapsed", time.Since(p.started).Round(time.Millisecond))
 }
 
