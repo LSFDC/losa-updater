@@ -1,0 +1,31 @@
+{
+  "state_dir": "./state",
+  "clients": [
+    {
+      "name": "KLS",
+      "region": "korea",
+      "interval": "5m",
+      "timeout": "30m",
+      "parallel": 5,
+      "mode": "mirror",
+      "storage": {
+        "type": "local",
+        "folder": "./patches"
+      }
+    },
+    {
+      "name": "LSO",
+      "patch_url": "https://replace-with-your-lso-patch-server.example/",
+      "interval": "5m",
+      "timeout": "30m",
+      "parallel": 5,
+      "mode": "mirror",
+      "storage": {
+        "type": "r2",
+        "endpoint": "https://replace-with-your-account-id.r2.cloudflarestorage.com",
+        "bucket": "lost-saga-patches",
+        "prefix": "clients"
+      }
+    }
+  ]
+}
