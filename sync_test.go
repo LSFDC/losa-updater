@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -362,5 +363,146 @@ func TestS3MultipartUpload(t *testing.T) {
 	}
 	if parts.Load() < 2 || uploaded.Load() != size || stamp != (objectStamp{Size: size, Tag: "multipart-etag"}) {
 		t.Fatalf("multipart upload parts=%d bytes=%d stamp=%+v", parts.Load(), uploaded.Load(), stamp)
+	}
+}
+
+func TestExtractDecodesEncryptedINIAndReuploadsLegacyState(t *testing.T) {
+	plainINI := []byte("\r\n[common]\r\nitem_cnt = 4\r\n;--------------------------------------------------//\r\n")
+	scrambledINI := scrambleINIForTest(plainINI)
+	var iniArchive bytes.Buffer
+	iniWriter := zip.NewWriter(&iniArchive)
+	iniEntry, err := iniWriter.Create("config/sp2_item.ini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iniEntry.Write(scrambledINI); err != nil {
+		t.Fatal(err)
+	}
+	if err := iniWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	txtPayload := []byte("material\n{\n}\n")
+	var txtArchive bytes.Buffer
+	txtWriter := zip.NewWriter(&txtArchive)
+	txtEntry, err := txtWriter.Create("resource/material/test.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txtEntry.Write(txtPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := txtWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var iniHits, txtHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/server_patch.cfg":
+			fmt.Fprintf(w, "[config/sp2_item.ini.iop:%x:%d:%d]\n", crc32.ChecksumIEEE(scrambledINI), iniArchive.Len(), len(scrambledINI))
+			fmt.Fprintf(w, "[resource/material/test.txt.iop:%x:%d:%d]\n", crc32.ChecksumIEEE(txtPayload), txtArchive.Len(), len(txtPayload))
+		case "/config/sp2_item.ini.iop":
+			iniHits.Add(1)
+			w.Write(iniArchive.Bytes())
+		case "/resource/material/test.txt.iop":
+			txtHits.Add(1)
+			w.Write(txtArchive.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "patches")
+	statePath := filepath.Join(dir, "kls.json")
+	client := clientConfig{
+		Name: "KLS", PatchURL: upstream.URL, ManifestURL: upstream.URL + "/server_patch.cfg",
+		Mode: "extract", Storage: storageConfig{Type: "local", Folder: dest},
+	}
+	if err := client.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Simulate an existing state from before INI decoding existed: both files exist in destination,
+	// but config/sp2_item.ini was stored encrypted (INIDecoded: false).
+	store, err := openStorage(ctx, client.Storage, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTemp := func(data []byte) *os.File {
+		f, err := os.CreateTemp(dir, "seed-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	iniStamp, err := store.Put(ctx, "config/sp2_item.ini", writeTemp(scrambledINI), int64(len(scrambledINI)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txtStamp, err := store.Put(ctx, "resource/material/test.txt", writeTemp(txtPayload), int64(len(txtPayload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	base, _ := httpURL(upstream.URL)
+	legacyState := clientState{
+		Signature: stateSignature(client.Storage, base.String(), client.ManifestURL, client.Mode),
+		Storage:   client.Storage,
+		Mode:      client.Mode,
+		Files: map[string]trackedFile{
+			"config/sp2_item.ini": {
+				Entry: patchEntry{Name: "config/sp2_item.ini.iop", CRC: fmt.Sprintf("%x", crc32.ChecksumIEEE(scrambledINI)), Size: int64(iniArchive.Len()), ExpandedSize: int64(len(scrambledINI))},
+				Stamp: iniStamp,
+			},
+			"resource/material/test.txt": {
+				Entry: patchEntry{Name: "resource/material/test.txt.iop", CRC: fmt.Sprintf("%x", crc32.ChecksumIEEE(txtPayload)), Size: int64(txtArchive.Len()), ExpandedSize: int64(len(txtPayload))},
+				Stamp: txtStamp,
+			},
+		},
+	}
+	if err := saveState(statePath, legacyState); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runClient(ctx, client, statePath, syncOptions{action: "sync", quietProgress: true}, logger); err != nil {
+		t.Fatal(err)
+	}
+	if iniHits.Load() != 1 || txtHits.Load() != 0 {
+		t.Fatalf("expected only ini to re-sync: iniHits=%d txtHits=%d", iniHits.Load(), txtHits.Load())
+	}
+	gotINI, err := os.ReadFile(filepath.Join(dest, "config", "sp2_item.ini"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotINI, plainINI) {
+		t.Fatalf("extracted INI was not decoded: got %q", gotINI)
+	}
+	updatedState, err := readState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updatedState.Files["config/sp2_item.ini"].INIDecoded {
+		t.Fatalf("expected INIDecoded=true in updated state")
+	}
+
+	// Subsequent cycle should skip both files.
+	if err := runClient(ctx, client, statePath, syncOptions{action: "sync", quietProgress: true}, logger); err != nil {
+		t.Fatal(err)
+	}
+	if iniHits.Load() != 1 || txtHits.Load() != 0 {
+		t.Fatalf("expected second sync to skip both files: iniHits=%d txtHits=%d", iniHits.Load(), txtHits.Load())
 	}
 }

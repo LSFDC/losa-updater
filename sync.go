@@ -22,9 +22,10 @@ import (
 )
 
 type trackedFile struct {
-	Entry patchEntry  `json:"entry"`
-	Stamp objectStamp `json:"destination"`
-	Hash  string      `json:"sha256"`
+	Entry      patchEntry  `json:"entry"`
+	Stamp      objectStamp `json:"destination"`
+	Hash       string      `json:"sha256"`
+	INIDecoded bool        `json:"ini_decoded,omitempty"`
 }
 
 type clientState struct {
@@ -199,6 +200,11 @@ func downloadJob(ctx context.Context, store storage, base *url.URL, job syncJob,
 		if job.CRC != "0" && strconv.FormatUint(uint64(entry.CRC), 16) != job.CRC {
 			return trackedFile{}, fmt.Errorf("extracted CRC32 %08x differs from manifest CRC32 %s", entry.CRC, job.CRC)
 		}
+		if isINIPath(job.Key) {
+			if err := decodeINIFile(unpacked.File, entry.Size); err != nil {
+				return trackedFile{}, err
+			}
+		}
 		output, size = unpacked.File, entry.Size
 	}
 	if _, err := output.Seek(0, io.SeekStart); err != nil {
@@ -215,7 +221,7 @@ func downloadJob(ctx context.Context, store storage, base *url.URL, job syncJob,
 	if err != nil {
 		return trackedFile{}, err
 	}
-	return trackedFile{Entry: job.patchEntry, Stamp: stamp, Hash: sum}, nil
+	return trackedFile{Entry: job.patchEntry, Stamp: stamp, Hash: sum, INIDecoded: job.Extract && isINIPath(job.Key)}, nil
 }
 
 func contentHash(ctx context.Context, input io.Reader) (string, error) {
@@ -298,7 +304,8 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	for _, job := range jobs {
 		record, tracked := state.Files[job.Key]
 		current, exists := inventory[job.Key]
-		if tracked && exists && current == record.Stamp && record.Entry == job.patchEntry {
+		needsINIDecode := job.Extract && isINIPath(job.Key)
+		if tracked && exists && current == record.Stamp && record.Entry == job.patchEntry && (!needsINIDecode || record.INIDecoded) {
 			continue
 		}
 		if exists {

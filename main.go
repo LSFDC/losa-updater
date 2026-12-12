@@ -389,6 +389,11 @@ func archiveCommand(ctx context.Context, command string, args []string) error {
 		fmt.Println(entry.Name)
 	case "extract":
 		if !*dry {
+			if isINIPath(entry.Name) {
+				if err := decodeINIFile(out.File, entry.Size); err != nil {
+					return err
+				}
+			}
 			store, err := openStorage(ctx, storageConfig{Type: "local", Folder: flags.Arg(1)}, true)
 			if err != nil {
 				return err

@@ -264,3 +264,68 @@ func writeIOPPayload(ctx context.Context, input io.Reader, output io.Writer, ent
 	}
 	return nil
 }
+
+var iniXORTable = [30]byte{
+	0x00, 0x2d, 0x50, 0x31, 0x39, 0x00, 0x09, 0xe5, 0x82, 0x4b,
+	0x73, 0x6a, 0x32, 0x34, 0xce, 0xcf, 0x36, 0x38, 0x39, 0x27,
+	0x6a, 0x1c, 0xe6, 0xf7, 0x5c, 0x47, 0x33, 0x32, 0x32, 0x30,
+}
+
+func isINIPath(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".ini")
+}
+
+func iniControlByteCount(data []byte) int {
+	count := 0
+	for _, b := range data {
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+			count++
+		}
+	}
+	return count
+}
+
+// decodeINIBytes reverses Lost Saga's symmetric 30-byte XOR scrambling on encrypted INI payloads.
+// Plain-text INI files are returned unchanged.
+func decodeINIBytes(data []byte) ([]byte, bool) {
+	n := len(data)
+	rawCtrl := iniControlByteCount(data)
+	if n == 0 || rawCtrl == 0 {
+		return data, false
+	}
+	decoded := make([]byte, n)
+	for i, b := range data {
+		decoded[i] = b ^ iniXORTable[i%len(iniXORTable)] ^ iniXORTable[(n-i)%len(iniXORTable)]
+	}
+	decCtrl := iniControlByteCount(decoded)
+	if decCtrl == 0 || (iniControlByteCount(decoded[:min(256, n)]) == 0 && decCtrl < rawCtrl) {
+		return decoded, true
+	}
+	return data, false
+}
+
+func decodeINIFile(file *os.File, size int64) error {
+	const maxINIBytes = 64 << 20
+	if size <= 0 || size > maxINIBytes {
+		return nil
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxINIBytes+1))
+	if err != nil {
+		return err
+	}
+	decoded, ok := decodeINIBytes(data)
+	if !ok {
+		return nil
+	}
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err = file.Write(decoded)
+	return err
+}

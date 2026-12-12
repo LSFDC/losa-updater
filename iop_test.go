@@ -110,3 +110,28 @@ func TestLegacyManifestIOP(t *testing.T) {
 		}
 	}
 }
+
+func scrambleINIForTest(plain []byte) []byte {
+	out := make([]byte, len(plain))
+	n := len(plain)
+	for i, b := range plain {
+		out[i] = b ^ iniXORTable[i%len(iniXORTable)] ^ iniXORTable[(n-i)%len(iniXORTable)]
+	}
+	return out
+}
+
+func TestDecodeINIBytes(t *testing.T) {
+	plain := []byte("\r\n[common]\r\nitem_cnt = 4\r\n;--------------------------------------------------//\r\n")
+	scrambled := scrambleINIForTest(plain)
+	if iniControlByteCount(scrambled) == 0 {
+		t.Fatalf("expected scrambled INI to contain control bytes")
+	}
+	got, ok := decodeINIBytes(scrambled)
+	if !ok || !bytes.Equal(got, plain) {
+		t.Fatalf("decodeINIBytes failed: ok=%v got=%q", ok, got)
+	}
+	unchanged, ok := decodeINIBytes(plain)
+	if ok || !bytes.Equal(unchanged, plain) {
+		t.Fatalf("expected plain INI to remain unchanged: ok=%v", ok)
+	}
+}
