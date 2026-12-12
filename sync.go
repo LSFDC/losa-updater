@@ -458,14 +458,24 @@ func startClient(ctx context.Context, statePath string, c clientConfig, opts syn
 	logger := slog.Default().With("client", c.Name)
 	if opts.action == "sync" {
 		lock := flock.New(statePath + ".lock")
+		defer lock.Close()
 		locked, err := lock.TryLock()
 		if err != nil {
 			return err
 		}
 		if !locked {
-			return fmt.Errorf("client %s is already running with state %s", c.Name, statePath)
+			if !daemon {
+				return fmt.Errorf("client %s is already running with state %s", c.Name, statePath)
+			}
+			logger.Info("waiting for state lock", "state", statePath)
+			if _, err := lock.TryLockContext(ctx, time.Second); err != nil {
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return nil
+				}
+				return err
+			}
+			logger.Info("state lock acquired", "state", statePath)
 		}
-		defer lock.Close()
 	}
 	if daemon {
 		logger.Info("sync daemon started", "poll_interval", c.poll, "storage", c.Storage.Type, "mode", c.Mode)

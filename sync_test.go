@@ -19,7 +19,66 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gofrs/flock"
 )
+
+func TestReplacementDaemonWaitsForStateLock(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/manifest.cfg" {
+			fmt.Fprintln(w, "[patch.bin:0:3:3]")
+			return
+		}
+		fmt.Fprint(w, "abc")
+	}))
+	defer upstream.Close()
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "kls.json")
+	previous := flock.New(statePath + ".lock")
+	if err := previous.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Close()
+	client := clientConfig{
+		Name: "KLS", PatchURL: upstream.URL, ManifestURL: upstream.URL + "/manifest.cfg",
+		Storage: storageConfig{Type: "local", Folder: filepath.Join(dir, "patches")},
+	}
+	if err := client.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := syncOptions{action: "sync"}
+	if err := startClient(ctx, statePath, client, opts, false); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected a concurrent one-shot sync to be refused, got %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- startClient(ctx, statePath, client, opts, true) }()
+	select {
+	case err := <-done:
+		t.Fatalf("replacement daemon stopped while the state was locked: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("replacement wrote state while the lock was held: %v", err)
+	}
+	if err := previous.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		state, err := readState(statePath)
+		return err == nil && len(state.Files) == 1
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement daemon did not stop")
+	}
+}
 
 func TestExtractRejectsUnexpectedManifestCRC(t *testing.T) {
 	const payload = "verified patch contents"

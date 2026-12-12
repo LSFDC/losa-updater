@@ -34,6 +34,8 @@ From inside the container, run `losa-updater status --client KLS` to see the sav
 
 Follow the daemon with `docker logs -f losa-kls` or `docker logs -f losa-kls-s3`. The first sync logs the file count, source size, and worker count. Every ten seconds, an active transfer cycle reports the percentage of scheduled files attempted plus how many were updated, failed, or remain. Check `failed` to distinguish a fully processed cycle from a fully successful sync. Log levels are colored in a terminal. Docker logs use plain text by default. Set `LOSA_LOG_COLOR=always` on the container to force color, or `LOSA_LOG_COLOR=never` to turn it off.
 
+Run one worker per client and state volume. During a deployment, a replacement daemon logs `waiting for state lock` while the old worker shuts down, then takes over its saved checkpoint. For Docker Swarm, use one replica and the `stop-first` update order to avoid overlapping workers. [Docker deployment settings](https://docs.docker.com/reference/compose-file/deploy/#update_config)
+
 ### Store KLS files in S3 or Cloudflare R2
 
 Use `.env.s3` in place of `.env`. Set `S3_REGION` and the bucket in the file, then export `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in the shell used to start the container. Export `S3_SESSION_TOKEN` too if your credentials are temporary. With the example prefix, files are uploaded under `clients/KLS/` and the volume stores sync state.
