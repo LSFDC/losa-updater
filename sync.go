@@ -221,8 +221,9 @@ func contentHash(ctx context.Context, input io.Reader) (string, error) {
 }
 
 type syncOptions struct {
-	action string
-	max    int
+	action        string
+	max           int
+	quietProgress bool
 }
 
 func runClient(ctx context.Context, c clientConfig, statePath string, opts syncOptions, logger *slog.Logger) error {
@@ -240,7 +241,8 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	}
 	cycleCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if opts.action == "check" {
+	initial := opts.action == "sync" && len(state.Files) == 0
+	if opts.action == "check" || initial {
 		logger.Info("checking for upstream updates", "saved_files", len(state.Files))
 	}
 	store, err := openStorage(cycleCtx, c.Storage, opts.action == "sync")
@@ -271,7 +273,7 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	for _, job := range jobs {
 		keys = append(keys, job.Key)
 	}
-	if opts.action == "check" {
+	if opts.action == "check" || initial {
 		logger.Info("checking destination inventory", "selected", len(jobs))
 	}
 	inventory, err := store.Inventory(cycleCtx, keys)
@@ -302,7 +304,7 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	if opts.action == "check" || len(pending) == 0 {
 		return nil
 	}
-	return applyJobs(ctx, c, store, base, statePath, state, pending, logger)
+	return applyJobs(ctx, c, store, base, statePath, state, pending, logger, opts.quietProgress)
 }
 
 type jobResult struct {
@@ -311,11 +313,20 @@ type jobResult struct {
 	err  error
 }
 
-func applyJobs(ctx context.Context, c clientConfig, store storage, base *url.URL, statePath string, state clientState, jobs []syncJob, logger *slog.Logger) error {
+func applyJobs(ctx context.Context, c clientConfig, store storage, base *url.URL, statePath string, state clientState, jobs []syncJob, logger *slog.Logger, quietProgress bool) error {
+	parallel := min(c.Parallel, len(jobs))
+	progress := newSyncProgress(jobs)
+	message := "sync started"
+	if len(state.Files) == 0 {
+		message = "initial sync started"
+	}
+	logger.Info(message, "files", progress.total, "source_size", formatByteSize(progress.totalBytes),
+		"workers", parallel, "storage", c.Storage.Type, "mode", c.Mode)
+
 	jobsQueue := make(chan syncJob)
 	results := make(chan jobResult)
 	var workers sync.WaitGroup
-	for range min(c.Parallel, len(jobs)) {
+	for range parallel {
 		workers.Go(func() {
 			for job := range jobsQueue {
 				fileCtx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -340,36 +351,52 @@ func applyJobs(ctx context.Context, c clientConfig, store storage, base *url.URL
 		close(results)
 	}()
 
-	updated, failed := 0, 0
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
 	var firstErr, stateErr error
-	lastSaved := time.Now()
+	lastSaved := progress.started
 	dirty := false
-	for result := range results {
+collect:
+	for {
+		var result jobResult
+		select {
+		case <-ticker.C:
+			if dirty && time.Since(lastSaved) >= time.Minute {
+				stateErr = saveState(statePath, state)
+				dirty = stateErr != nil
+				lastSaved = time.Now()
+			}
+			if !quietProgress {
+				progress.log(logger, "sync progress")
+			}
+			continue
+		case next, ok := <-results:
+			if !ok {
+				break collect
+			}
+			result = next
+		}
 		if result.err != nil {
-			failed++
+			progress.failed++
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", result.job.Name, result.err)
 			}
-			if failed <= 10 && ctx.Err() == nil {
+			if progress.failed <= 10 && ctx.Err() == nil {
 				logger.Warn("file sync failed", "file", result.job.Name, "error", result.err)
 			}
 			continue
 		}
 		state.Files[result.job.Key] = result.file
-		updated++
+		progress.updated++
+		progress.syncedBytes += float64(result.job.Size)
 		dirty = true
-		if time.Since(lastSaved) >= time.Minute {
-			stateErr = saveState(statePath, state)
-			dirty = stateErr != nil
-			lastSaved = time.Now()
-		}
 	}
 	if dirty {
 		stateErr = saveState(statePath, state)
 	}
-	logger.Info("sync finished", "updated", updated, "failed", failed, "attempted", updated+failed)
-	if failed > 0 {
-		firstErr = fmt.Errorf("%d file(s) failed, first failure: %w", failed, firstErr)
+	progress.log(logger, "sync finished")
+	if progress.failed > 0 {
+		firstErr = fmt.Errorf("%d file(s) failed, first failure: %w", progress.failed, firstErr)
 	}
 	return errors.Join(ctx.Err(), firstErr, stateErr)
 }
@@ -439,6 +466,9 @@ func startClient(ctx context.Context, statePath string, c clientConfig, opts syn
 			return fmt.Errorf("client %s is already running with state %s", c.Name, statePath)
 		}
 		defer lock.Close()
+	}
+	if daemon {
+		logger.Info("sync daemon started", "poll_interval", c.poll, "storage", c.Storage.Type, "mode", c.Mode)
 	}
 	for {
 		err := runClient(ctx, c, statePath, opts, logger)

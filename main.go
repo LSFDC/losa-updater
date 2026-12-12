@@ -45,6 +45,7 @@ Run a command with --help for its options.
 `
 
 func main() {
+	configureLogging()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
@@ -225,7 +226,7 @@ func legacySyncCommand(ctx context.Context, command string, args []string) error
 	manifest := flags.String("manifest-url", "", "custom manifest URL")
 	noExtract := flags.Bool("no-extract", false, "keep original IOP archives")
 	dry := flags.Bool("dry-run", false, "report updates without downloading")
-	flags.Bool("no-progress", false, "accepted for legacy scripts; output uses logs")
+	noProgress := flags.Bool("no-progress", false, "suppress periodic progress logs")
 	max := flags.Int("max", 0, "maximum number of files to update")
 	parallel := flags.Int("parallel", 5, "parallel downloads")
 	var include, exclude, onlyExt repeatedFlag
@@ -311,7 +312,7 @@ func legacySyncCommand(ctx context.Context, command string, args []string) error
 	case command == "check-updates" || *dry:
 		action = "check"
 	}
-	return startClient(ctx, *stateFile, c, syncOptions{action: action, max: *max}, false)
+	return startClient(ctx, *stateFile, c, syncOptions{action: action, max: *max, quietProgress: *noProgress}, false)
 }
 
 func archiveCommand(ctx context.Context, command string, args []string) error {

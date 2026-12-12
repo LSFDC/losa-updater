@@ -32,6 +32,8 @@ Edit `interval` or `parallel` in the one-line JSON inside `.env` to change the p
 
 From inside the container, run `losa-updater status --client KLS` to see the saved file count and checkpoint time even if the CDN or S3 is unavailable. During an active sync, the daemon saves progress about once a minute as files finish. For the live pending count, run `losa-updater check --client KLS --timeout 30s`. Both commands can run alongside the daemon.
 
+Follow the daemon with `docker logs -f losa-kls` or `docker logs -f losa-kls-s3`. The first sync logs the file count, source size, and worker count. Every ten seconds, an active transfer cycle reports the percentage of scheduled files attempted plus how many were updated, failed, or remain. Check `failed` to distinguish a fully processed cycle from a fully successful sync. Log levels are colored in a terminal. Docker logs use plain text by default. Set `LOSA_LOG_COLOR=always` on the container to force color, or `LOSA_LOG_COLOR=never` to turn it off.
+
 ### Store KLS files in S3 or Cloudflare R2
 
 Use `.env.s3` in place of `.env`. Set `S3_REGION` and the bucket in the file, then export `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in the shell used to start the container. Export `S3_SESSION_TOKEN` too if your credentials are temporary. With the example prefix, files are uploaded under `clients/KLS/` and the volume stores sync state.
