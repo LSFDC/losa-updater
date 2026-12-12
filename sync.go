@@ -118,25 +118,24 @@ func (c clientConfig) jobs(entries []patchEntry) ([]syncJob, error) {
 		}
 		job := syncJob{patchEntry: entry, Key: name, Extract: c.Mode == "extract" && strings.HasSuffix(lowerName, ".iop")}
 		if job.Extract {
-			job.Key = name[:len(name)-4]
-			first, rest, _ := strings.Cut(job.Key, "/")
-			switch strings.ToLower(first) {
-			case "_map", "_map_en", "_map_de", "_map_fr", "_map_it", "_map_pl", "_map_tr":
-				if rest != "" {
-					job.Key = rest
-				}
-			}
+			job.Key = stripMapPrefix(job.originalKey())
 		}
 		preferred[strings.ToLower(job.Key)]++
 		jobs = append(jobs, job)
 	}
-	keys := make(map[string]string, len(jobs))
-	for i := range jobs {
-		job := &jobs[i]
-		// Preserve map directories when flattening would overwrite a different entry.
-		if job.Extract && preferred[strings.ToLower(job.Key)] > 1 {
-			job.Key = job.Name[:len(job.Name)-4]
+	if c.Layout == "clean" {
+		jobs = cleanExtractJobs(jobs)
+	} else {
+		for i := range jobs {
+			job := &jobs[i]
+			// Preserve map directories when flattening would overwrite a different entry.
+			if job.Extract && preferred[strings.ToLower(job.Key)] > 1 {
+				job.Key = job.originalKey()
+			}
 		}
+	}
+	keys := make(map[string]string, len(jobs))
+	for _, job := range jobs {
 		if !safePath(job.Key) || !filepath.IsLocal(filepath.FromSlash(job.Key)) {
 			return nil, fmt.Errorf("invalid destination path %q", job.Key)
 		}
@@ -156,6 +155,13 @@ func (c clientConfig) jobs(entries []patchEntry) ([]syncJob, error) {
 		}
 	}
 	return jobs, nil
+}
+
+func (job syncJob) originalKey() string {
+	if job.Extract {
+		return job.Name[:len(job.Name)-4]
+	}
+	return job.Name
 }
 
 func downloadJob(ctx context.Context, store storage, base *url.URL, job syncJob, passwords []string) (trackedFile, error) {
@@ -230,6 +236,13 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	state, err := readState(statePath)
 	if err != nil {
 		return err
+	}
+	if c.Layout == "clean" {
+		for key := range state.Files {
+			if canonical, _ := kResourcePath(key); canonical != key {
+				delete(state.Files, key)
+			}
+		}
 	}
 	if opts.action == "status" {
 		if state.checkpoint.IsZero() {

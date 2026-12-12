@@ -28,6 +28,7 @@ type clientConfig struct {
 	Timeout     string        `json:"timeout"`
 	Parallel    int           `json:"parallel"`
 	Mode        string        `json:"mode"`
+	Layout      string        `json:"layout"`
 	Include     []string      `json:"include"`
 	Exclude     []string      `json:"exclude"`
 	OnlyExt     []string      `json:"only_ext"`
@@ -160,6 +161,9 @@ func (c *clientConfig) prepare() error {
 	}
 	if c.Mode != "mirror" && c.Mode != "extract" {
 		return fmt.Errorf("mode must be mirror or extract")
+	}
+	if c.Layout != "" && (c.Layout != "clean" || c.Mode != "extract") {
+		return fmt.Errorf("layout must be empty, or clean with extract mode")
 	}
 	if c.Parallel == 0 {
 		c.Parallel = 5

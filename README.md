@@ -66,6 +66,7 @@ Each client needs a unique `name`, a patch source, and a storage destination. Re
 | `timeout` | Time limit for discovery and destination listing together, and separately for each file transfer. Defaults to `30m`. |
 | `parallel` | Transfer workers for this client. Defaults to 5. |
 | `mode` | `mirror` stores the original patch files. `extract` verifies and unpacks each single-entry IOP to its manifest path with `.iop` removed. Legacy map prefixes are stripped when the destination is unique. |
+| `layout` | Set `"clean"` with `mode: "extract"` to follow the folder layout listed in `KResource.zip`. Paths are relative to the archive’s `KResource/` wrapper. Map prefixes are removed, and misplaced top-level meshes and textures go under `resource/`. If two sources map to the same key, the updater prefers the direct manifest path. |
 | `include`, `exclude`, `only_ext` | Optional arrays for filtering filenames. Globs are case-insensitive and support `*` and `?`. Extensions can use a pattern such as `{dds\|msh}.iop`. |
 
 Local storage uses `{"type":"local","folder":"./patches"}`. A client named KLS writes under `./patches/KLS/`.
@@ -75,6 +76,8 @@ R2 storage uses `type: "r2"`, an R2 S3 API `endpoint`, and a `bucket` you have a
 The daemon detects manifest changes and repairs files missing from the destination. It tracks local modification times and sizes or S3 ETags and sizes, retries failures on the next cycle, and retains files removed from the upstream manifest. It stages downloads in the system temporary directory, so allow disk space for concurrent downloads and any expanded IOPs. The destination contains the files listed in the upstream manifest.
 
 Keep the state directory between runs. It records each managed destination file and its SHA-256 hash. `check` reports pending changes without transferring patch files. `verify-downloads` reads and hashes managed files, which can incur object reads and transfer on S3-compatible storage.
+
+With `"layout": "clean"`, exclusions and glob filters still match the original manifest paths. Keep the same state directory and destination prefix to reuse existing sync records. The archive listing includes `config/config/` and `xml/xml/`, so those directories are preserved. New keys follow the reference layout, and previously uploaded aliases stay in the bucket until explicitly removed.
 
 ```sh
 ./losa-updater check --client LSO
