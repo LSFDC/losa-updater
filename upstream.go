@@ -59,7 +59,7 @@ func remoteFile(ctx context.Context, address string, limit int64) (*temporaryFil
 		return nil, fmt.Errorf("GET %s: HTTP %d", req.URL.Redacted(), resp.StatusCode)
 	}
 	if resp.ContentLength > limit {
-		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+		return nil, fmt.Errorf("upstream reports %d bytes, exceeding the %d-byte limit", resp.ContentLength, limit)
 	}
 	f, err := newTemporaryFile()
 	if err != nil {

@@ -30,6 +30,8 @@ The named volume stores files in `/data/patches/KLS` and sync state in `/data/st
 
 Edit `interval` or `parallel` in the one-line JSON inside `.env` to change the polling interval or worker count. Recreate the container with the same volume to apply changes to `.env`. The CLI reads `LOSA_CONFIG_JSON` when supplied, and an explicit `--config` takes precedence.
 
+From inside the container, run `losa-updater status --client KLS` to see the saved file count and checkpoint time even if the CDN or S3 is unavailable. During an active sync, the daemon saves progress about once a minute as files finish. For the live pending count, run `losa-updater check --client KLS --timeout 30s`. Both commands can run alongside the daemon.
+
 ### Store KLS files in S3 or Cloudflare R2
 
 Use `.env.s3` in place of `.env`. Set `S3_REGION` and the bucket in the file, then export `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in the shell used to start the container. Export `S3_SESSION_TOKEN` too if your credentials are temporary. With the example prefix, files are uploaded under `clients/KLS/` and the volume stores sync state.

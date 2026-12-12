@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ type clientState struct {
 	Storage   storageConfig          `json:"storage"`
 	Mode      string                 `json:"mode"`
 	Files     map[string]trackedFile `json:"files"`
+
+	checkpoint time.Time
 }
 
 func stateSignature(values ...any) string {
@@ -60,6 +63,11 @@ func readState(filename string) (clientState, error) {
 			return state, fmt.Errorf("state contains an invalid destination path %q", key)
 		}
 	}
+	info, err := f.Stat()
+	if err != nil {
+		return state, err
+	}
+	state.checkpoint = info.ModTime()
 	return state, nil
 }
 
@@ -182,6 +190,9 @@ func downloadJob(ctx context.Context, store storage, base *url.URL, job syncJob,
 		if job.ExpandedSize > 0 && job.ExpandedSize != entry.Size {
 			return trackedFile{}, fmt.Errorf("expanded to %d bytes, expected %d", entry.Size, job.ExpandedSize)
 		}
+		if job.CRC != "0" && strconv.FormatUint(uint64(entry.CRC), 16) != job.CRC {
+			return trackedFile{}, fmt.Errorf("extracted CRC32 %08x differs from manifest CRC32 %s", entry.CRC, job.CRC)
+		}
 		output, size = unpacked.File, entry.Size
 	}
 	if _, err := output.Seek(0, io.SeekStart); err != nil {
@@ -219,11 +230,22 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	if err != nil {
 		return err
 	}
+	if opts.action == "status" {
+		if state.checkpoint.IsZero() {
+			logger.Info("no sync checkpoint yet", "saved_files", 0)
+		} else {
+			logger.Info("saved sync status", "saved_files", len(state.Files), "last_checkpoint", state.checkpoint)
+		}
+		return nil
+	}
 	cycleCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	if opts.action == "check" {
+		logger.Info("checking for upstream updates", "saved_files", len(state.Files))
+	}
 	store, err := openStorage(cycleCtx, c.Storage, opts.action == "sync")
 	if err != nil {
-		return err
+		return fmt.Errorf("open destination: %w", err)
 	}
 	defer store.Close()
 	if opts.action == "verify" {
@@ -248,6 +270,9 @@ func runClient(ctx context.Context, c clientConfig, statePath string, opts syncO
 	keys := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		keys = append(keys, job.Key)
+	}
+	if opts.action == "check" {
+		logger.Info("checking destination inventory", "selected", len(jobs))
 	}
 	inventory, err := store.Inventory(cycleCtx, keys)
 	if err != nil {

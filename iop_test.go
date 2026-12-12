@@ -68,6 +68,9 @@ func TestIOPWithMalformedCentralDirectory(t *testing.T) {
 }
 
 func TestLegacyManifestIOP(t *testing.T) {
+	if _, err := os.Stat("oldjs"); os.IsNotExist(err) {
+		t.Skip("legacy JavaScript fixtures are absent")
+	}
 	input, err := os.Open("oldjs/server_patch.cfg.iop")
 	if err != nil {
 		t.Fatal(err)

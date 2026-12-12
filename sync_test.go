@@ -1,12 +1,14 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,51 @@ import (
 	"testing"
 	"time"
 )
+
+func TestExtractRejectsUnexpectedManifestCRC(t *testing.T) {
+	const payload = "verified patch contents"
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	entry, err := writer.Create("patch.ini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(entry, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(archive.Bytes())
+	}))
+	defer server.Close()
+	base, err := httpURL(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	ctx := context.Background()
+	store, err := openStorage(ctx, storageConfig{Type: "local", Folder: folder}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	job := syncJob{
+		patchEntry: patchEntry{Name: "patch.ini.iop", CRC: "1", Size: int64(archive.Len()), ExpandedSize: int64(len(payload))},
+		Key:        "patch.ini", Extract: true,
+	}
+	if _, err := downloadJob(ctx, store, base, job, nil); err == nil || !strings.Contains(err.Error(), "differs from manifest CRC32") {
+		t.Fatalf("expected manifest CRC mismatch, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, job.Key)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected destination file after rejected download: %v", err)
+	}
+	job.CRC = fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(payload)))
+	if _, err := downloadJob(ctx, store, base, job, nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestDaemonMirrorsIndependentClients(t *testing.T) {
 	var revision atomic.Int32
@@ -167,6 +214,11 @@ func TestDaemonMirrorsIndependentClients(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"verify-downloads", "--config", configPath, "--client", "KLS"}); err == nil {
 		t.Fatal("verification missed same-size local corruption")
+	}
+	upstream.Close()
+	s3.Close()
+	if err := run(context.Background(), []string{"status", "--config", configPath}); err != nil {
+		t.Fatalf("status failed with upstream and storage offline: %v", err)
 	}
 }
 

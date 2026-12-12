@@ -24,7 +24,8 @@ const usage = `Usage: losa-updater <command> [options]
 Configured clients
   daemon              Continuously sync configured clients
   sync                Sync configured clients once
-  check               Report pending updates
+  status              Report saved sync progress without network access
+  check               Check upstream and storage for pending updates
   verify-downloads    Verify managed destination files against stored hashes
 
 Legacy tools
@@ -62,7 +63,7 @@ func run(ctx context.Context, args []string) error {
 	case "help", "--help", "-h":
 		fmt.Print(usage)
 		return nil
-	case "daemon", "sync", "check":
+	case "daemon", "sync", "status", "check":
 		return configuredCommand(ctx, command, args)
 	case "verify-downloads":
 		for _, arg := range args {
@@ -96,6 +97,10 @@ func configuredCommand(ctx context.Context, command string, args []string) error
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	file := flags.String("config", "", "JSON configuration file (defaults to LOSA_CONFIG_JSON or updater.json)")
 	client := flags.String("client", "", "sync or inspect only this client")
+	var checkTimeout time.Duration
+	if command == "check" {
+		flags.DurationVar(&checkTimeout, "timeout", time.Minute, "maximum time for the live check")
+	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -115,8 +120,18 @@ func configuredCommand(ctx context.Context, command string, args []string) error
 	if len(selected) == 0 {
 		return fmt.Errorf("unknown client %q", *client)
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0750); err != nil {
-		return err
+	if command == "check" {
+		if checkTimeout <= 0 {
+			return fmt.Errorf("timeout must be positive")
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+	}
+	if command == "sync" || command == "daemon" {
+		if err := os.MkdirAll(cfg.StateDir, 0750); err != nil {
+			return err
+		}
 	}
 	daemon := command == "daemon"
 	action := command
